@@ -84,12 +84,15 @@ class Trainer:
     
     def _save_checkpoint(self, ckpt_path, loss, epoch, metrics):
         
+        # Save locally only (overwrites the previous best); the wandb artifact is logged once after training
         torch.save(self.model.state_dict(), ckpt_path)
-                
+        self.best_meta = {"epoch": epoch, "loss": loss, **metrics}
+
+    def _log_best_artifact(self, ckpt_path):
         artifact = wandb.Artifact(
             name = self.cfg.wandb_artifact_name, 
             type = 'model',
-            metadata = {"epoch": epoch, "loss": loss, **metrics}
+            metadata = self.best_meta
             )
         artifact.add_file(ckpt_path)
         wandb.log_artifact(artifact, aliases=['best'])
@@ -174,6 +177,7 @@ class Trainer:
                 print(f"{c_}{s_}🛑 Early stopping triggered! Training stopped.{r_}")
                 break
 
+        self._log_best_artifact(ckpt_path)
         self.model.load_state_dict(torch.load(ckpt_path, map_location=self.cfg.device))
         return self.model
 
