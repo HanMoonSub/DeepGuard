@@ -132,6 +132,8 @@ The dataset employs **six state-of-the-art (SOTA)** models categorized into two 
 | ![](https://img.shields.io/badge/FAKE-red?style=flat-square) | 139,951(79.50%) | 16,894(9.80%) | 18,971(10.70%) | 175,776 | 
 | ![](https://img.shields.io/badge/REAL-blue?style=flat-square) | 49,419(79.62%) | 6,093(9.59%) | 6,654(10.79%) | 62,166 |
 
+> **Note**: `test_metadata.csv` in this repository is built from the AI-Hub **Valid** split (REAL 6,093 / FAKE 16,894). The AI-Hub Test split is not used.
+
 
 | Deepfake Model | Synthetic Video(Train) | Synthetic Video(Validation) |
 |  ------------ | ------- | --------- |
@@ -156,7 +158,7 @@ python -m preprocess.kodf.split_data --root-dir DATA_ROOT --print-info True
 
 | Column | Description |
 | ------ | ----------- |
-| `label` |  Ground truth label ('FAKE' or 'TRUE')          |
+| `label` |  Ground truth label ('FAKE' or 'REAL')          |
 | `source` |  `original`, `fo`, `fsgan`, `dfl`, `dffs`, `audio-driven`   |
 | `ori_vid` |  Video name used for manipulation        |
 | `vid` |   Unique Video name       |
@@ -209,7 +211,7 @@ This module extracts face crops from both original and deepfake videos using the
 
 - **Landmark Localization**: `Detects 5 primary facial landmarks` (eyes, nose, mouth corners) and saves them as .npy files.
 
-- **Frame-level Metadata**: Generates a comprehensive train_frame_metadata.csv mapping every saved crop to its label, source, and original video ID.
+- **Frame-level Metadata**: Generates a comprehensive train_frame_metadata.csv mapping every saved crop to its label, source, original video ID, frame index (`frame_idx`), and person ID (`pid`, the prefix of `ori_vid`; used to split train/validation by person).
 
 ```bash
 python -m preprocess.kodf.crop_face \
@@ -252,10 +254,10 @@ _**`Crop Settings`**_: <ins/>`margin_ratio: 0.2` with `margin_jitter: 0`</ins>
 
 | Category | source | Video Count | Extracted Frames | Detection Rate |
 | :--- | :--- | :---: | :---: | :---: |
-| **Real** | Original  | 49,419 | **49,404** | 99.97% |
-| **Fake** | FO | 49,586 | 49,321 | 99.47% |
+| **Real** | Original  | 49,419 | **49,401** | 99.96% |
+| **Fake** | FO | 49,586 | 49,316 | 99.46% |
 | | DFFS | 28,962 | 28,659 | 98.95% |
 | | DFL | 27,680 | 27,393 | 98.96% |
 | | FSGAN | 18,796 | 18,742 | 99.71% |
 | | Audio-driven | 14,927 | 10,571 | 70.82% |
-| **Total Fake** | **All Methods Combined** | **139,951** | **134,686** | **96.24%** |
+| **Total Fake** | **All Methods Combined** | **139,951** | **134,681** | **96.23%** |
