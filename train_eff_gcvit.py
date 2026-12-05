@@ -1,4 +1,5 @@
 import os
+from datetime import datetime
 import sys
 from pathlib import Path
 import re
@@ -164,7 +165,7 @@ class Trainer:
                        **valid_metrics,})
             
             # ====== Checkpoint ======
-            ckpt_path = "best-checkpoint.bin"
+            ckpt_path = f"{self.cfg.run_id}.bin"
             if valid_loss < self.best_loss:
                 print(f"🎊{s_} Best Score Updated! ({self.best_loss:.5f} -> {valid_loss:.5f}){r_}")
                 self.best_loss = valid_loss
@@ -348,7 +349,11 @@ def main():
     
     # =================== Setting Weighted & Bias ======================
     wandb.login(key=args.wandb_api_key)
-    cfg.wandb_artifact_name = f"{args.model_ver}_L{cfg.model.l_block_idx}_H{cfg.model.h_block_idx}"
+    # Run ID: DG_{dataset}_{scale}_{arm}_{seed}_{yyyymmdd}; also used for the checkpoint file, wandb run and artifact
+    arm = {"ms": "full", "high": "high", "low": "low", "eff": "backbone"}[args.model_ver.split("_")[0]]
+    scale = args.model_ver.split("_")[-1]
+    cfg.run_id = f"DG_{args.dataset}_{scale}_{arm}_{args.seed}_{datetime.now():%Y%m%d}"
+    cfg.wandb_artifact_name = cfg.run_id
         
     run = wandb.init(
         project = f"{args.model_ver}_{args.dataset}",
