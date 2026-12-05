@@ -42,7 +42,15 @@ def split_data(
     df_fake = meta_df[meta_df[label_col] == 1].reset_index(drop=True)
 
     # Split real Images
-    if dataset.lower() != "kodf":
+    if dataset.lower() == "ff++":
+        # Split by original video (not by frame) so that frames of one original video
+        # never appear in both train and val.
+        ori_ids = df_real[ori_vid].drop_duplicates()
+        train_ids, val_ids = train_test_split(ori_ids, test_size=test_size, random_state=seed, shuffle=True)
+        
+        real_train = df_real[df_real[ori_vid].isin(train_ids)]
+        real_val = df_real[df_real[ori_vid].isin(val_ids)]
+    elif dataset.lower() != "kodf":
         real_train, real_val = train_test_split(df_real, test_size=test_size, random_state=seed, shuffle=True)
     else: 
         df_real_shuffled = df_real.sample(frac=1, random_state=seed).reset_index(drop=True)
