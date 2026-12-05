@@ -352,7 +352,7 @@ def main():
     # Run ID: DG_{dataset}_{scale}_{arm}_{seed}_{yyyymmdd}; also used for the checkpoint file, wandb run and artifact
     arm = {"ms": "full", "high": "high", "low": "low", "eff": "backbone"}[args.model_ver.split("_")[0]]
     scale = args.model_ver.split("_")[-1]
-    cfg.run_id = f"DG_{args.dataset}_{scale}_{arm}_{args.seed}_{datetime.now():%Y%m%d}"
+    cfg.run_id = f"DG_{args.dataset.replace('++', 'pp')}_{scale}_{arm}_{args.seed}_{datetime.now():%Y%m%d}"
     cfg.wandb_artifact_name = cfg.run_id
         
     run = wandb.init(
