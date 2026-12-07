@@ -25,14 +25,14 @@ But, I'm gonna use only 5 deepfake model(`Deepfakes`, `Face2Face`, `FaceShifter`
 
 ## Split Data 
 
-> _`There's no fixed test dataset. So we did split train and test data by 8:2`_
+> _`There's no fixed test dataset. So we split train and test data by 8:2 on the original video (ID) level: a fake video and the original it was made from always belong to the same split (no original-ID overlap between train and test)`_
 
 ### Train Video Data
 
 | DeepFake | Face2Face | FaceSwap | FaceShifter | NeuralTextures |  Original  |
 | ---------- | ------------ | --------------- | ------- | -----------| ------- |
 | ![Fake](https://img.shields.io/badge/Fake-red?style=flat-square) | ![Fake](https://img.shields.io/badge/Fake-red?style=flat-square) | ![Fake](https://img.shields.io/badge/Fake-red?style=flat-square) | ![Fake](https://img.shields.io/badge/Fake-red?style=flat-square) | ![Fake](https://img.shields.io/badge/Fake-red?style=flat-square) | ![Real](https://img.shields.io/badge/Real-blue?style=flat-square)|
-|  796 | 798 | 793 | 810 | 807 | 796 | 
+|  796 | 796 | 796 | 796 | 796 | 796 | 
 
 
 ### Test Video Data
@@ -40,12 +40,12 @@ But, I'm gonna use only 5 deepfake model(`Deepfakes`, `Face2Face`, `FaceShifter`
 | DeepFake | Face2Face | FaceSwap | FaceShifter | NeuralTextures |  Original  |
 | ---------- | ------------ | --------------- | ------- | -----------| ------- |
 | ![Fake](https://img.shields.io/badge/Fake-red?style=flat-square) | ![Fake](https://img.shields.io/badge/Fake-red?style=flat-square) | ![Fake](https://img.shields.io/badge/Fake-red?style=flat-square) | ![Fake](https://img.shields.io/badge/Fake-red?style=flat-square) | ![Fake](https://img.shields.io/badge/Fake-red?style=flat-square) | ![Real](https://img.shields.io/badge/Real-blue?style=flat-square)|
-|  204 | 202 | 207 | 190 | 193 | 204 | 
+|  204 | 204 | 204 | 204 | 204 | 204 | 
 
 ## How to Use Python Script
 
 ### 1. Split Data
-This script integrates FaceForensics++ (FF++) metadata and splits the dataset into Train and Test sets based on the JSON split files(`train.json`, `test.json`).
+This script integrates FaceForensics++ (FF++) metadata and splits the dataset into Train and Test sets based on the JSON split files(`train.json`, `test.json`; original-based, 796 / 204 original IDs).
 
 > **ID Mapping**: Assigns unique ID prefixes to each manipulation method (e.g., 0_ for Deepfakes, 1_ for Face2Face) for easier video identification.
 
@@ -62,7 +62,7 @@ python -m preprocess.ff++.split_data --root-dir DATA_ROOT --print-info True
 
 | Column | Description |
 | ------ | ----------- |
-| `label` |  Ground truth label ('FAKE' or 'TRUE')          |
+| `label` |  Ground truth label ('FAKE' or 'REAL')          |
 | `frame_cnt` |   Total number of frames in the video       |
 | `d_vid` |  Duplicated Video name for each deepfake model        |
 | `source` |  Deepfake model name(e.g., FaceSwap, Face2Face)        |
@@ -125,7 +125,7 @@ This module extracts face crops from both original and deepfake videos using the
 
 - **Landmark Localization**: `Detects 5 primary facial landmarks` (eyes, nose, mouth corners) and saves them as .npy files.
 
-- **Frame-level Metadata**: Generates a comprehensive train_frame_metadata.csv mapping every saved crop to its label, source, and original video ID.
+- **Frame-level Metadata**: Generates a comprehensive train_frame_metadata.csv mapping every saved crop to its label, source, original video ID, and frame index (`frame_idx`). Train/validation is split by `ori_vid` (see `deepguard/data/split_data.py`).
 
 ```bash
 python -m preprocess.ff++.crop_face \
@@ -160,15 +160,17 @@ _**`Face Quality`**_: <ins/>`min_face_ratio: 0.01` (to exclude tiny/low-quality 
 
 _**`Crop Settings`**_: <ins/>`margin_ratio: 0.2` with `margin_jitter: 0`</ins>
 
-| Category | Source Method | Frame Count | 
-| -------- | ------------- | ----------- |
-| ![](https://img.shields.io/badge/REAL-blue?style=flat-square) | Original Videos | 15,847 |
-| ![](https://img.shields.io/badge/FAKEL-red?style=flat-square) | Deepfakes | 12,422 |
-| ![](https://img.shields.io/badge/FAKEL-red?style=flat-square) | Face2Face | 12,685 |
-| ![](https://img.shields.io/badge/FAKEL-red?style=flat-square) | FaceShifter | 12,847 |
-| ![](https://img.shields.io/badge/FAKEL-red?style=flat-square) | FaceSwap | 12,416 |
-| ![](https://img.shields.io/badge/FAKEL-red?style=flat-square) | NeuralTextures | 12,808 |
-| Total |  | 79,025 |
+| Category | Source Method | Videos (cropped / train.json) | Frame Count | 
+| -------- | ------------- | ----------- | ----------- |
+| ![](https://img.shields.io/badge/REAL-blue?style=flat-square) | Original Videos | 794 / 796 | 15,847 |
+| ![](https://img.shields.io/badge/FAKE-red?style=flat-square) | Deepfakes | 794 / 796 | 15,847 |
+| ![](https://img.shields.io/badge/FAKE-red?style=flat-square) | Face2Face | 794 / 796 | 15,670 |
+| ![](https://img.shields.io/badge/FAKE-red?style=flat-square) | FaceShifter | 794 / 796 | 15,847 |
+| ![](https://img.shields.io/badge/FAKE-red?style=flat-square) | FaceSwap | 794 / 796 | 15,670 |
+| ![](https://img.shields.io/badge/FAKE-red?style=flat-square) | NeuralTextures | 794 / 796 | 15,669 |
+| Total |  | 4,764 / 4,776 | 94,550 |
+
+> **Note**: 12 videos (2 originals and their fakes) are skipped because no box/frame was available.
 
 
 ## Citation
