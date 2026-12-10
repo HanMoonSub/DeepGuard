@@ -104,6 +104,7 @@ class MultiScaleEffGCViT(nn.Module):
             h_block_idx: int = 6,
             use_low: bool = True,
             use_high: bool = True,
+            use_low_gcvit: bool = True,
             l_dim: int = 24,
             h_dim: int = 256, 
             l_depths: List[int] = [2,2,4,2],
@@ -133,6 +134,8 @@ class MultiScaleEffGCViT(nn.Module):
             use_high: Whether to build and run the high-level GCViT branch.
                 When both are False, the high-level backbone feature map is global-average-pooled
                 and fed to the head directly (EfficientNet-only baseline).
+            use_low_gcvit: If False (with use_low=True), the raw low-level feature map is
+                global-average-pooled instead of passing through the low-level GCViT.
             l_dim: Initial feature dimension for the low-level GCViT branch.
             h_dim: Initial feature dimension for the high-level GCViT branch.
             l_depths: Number of blocks in each stage of the low-level GCViT branch.
@@ -156,6 +159,7 @@ class MultiScaleEffGCViT(nn.Module):
         super().__init__()
         self.use_low = use_low
         self.use_high = use_high
+        self.use_low_gcvit = use_low_gcvit
 
         self.feat_extractor = FeatExtractor(
                             model_name = model_name,
@@ -170,7 +174,11 @@ class MultiScaleEffGCViT(nn.Module):
         fusion_dim = 0
 
         self.l_gcvit = None
-        if use_low:
+        self.l_pool = None
+        if use_low and not use_low_gcvit:
+            self.l_pool = nn.AdaptiveAvgPool2d(1)
+            fusion_dim += self.l_meta['in_chs']
+        elif use_low:
             self.l_gcvit = GCViT(
                                 in_chs = self.l_meta['in_chs'],
                                 input_resolution = self.l_meta['input_resolution'],
@@ -252,7 +260,10 @@ class MultiScaleEffGCViT(nn.Module):
         outs = []
         if self.use_low:
             l_feat = feat[self.l_meta["feature_idx"]]
-            outs.append(self.l_gcvit(l_feat)) # (B,D_l)
+            if self.l_gcvit is not None:
+                outs.append(self.l_gcvit(l_feat)) # (B,D_l)
+            else:
+                outs.append(self.l_pool(l_feat).flatten(1)) # (B,C_l)
         if self.use_high:
             h_feat = feat[self.h_meta["feature_idx"]]
             outs.append(self.h_gcvit(h_feat)) # (B,D_h)
