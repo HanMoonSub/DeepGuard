@@ -305,7 +305,7 @@ def main():
    
     parser.add_argument("--root-dir", required=True)
     parser.add_argument("--model-ver", default="ms_eff_gcvit_b0", choices=[
-        'ms_eff_gcvit_b0', 'high_eff_gcvit_b0', 'low_eff_gcvit_b0', 'eff_b0', 'raw_low_eff_gcvit_b0',
+        'ms_eff_gcvit_b0', 'high_eff_gcvit_b0', 'low_eff_gcvit_b0', 'eff_b0', 'raw_low_eff_gcvit_b0', 'simple_fusion_eff_gcvit_b0',
         'ms_eff_gcvit_b5', 'high_eff_gcvit_b5', 'low_eff_gcvit_b5', 'eff_b5',
     ])
     parser.add_argument("--dataset", default="celeb_df_v2", choices=["celeb_df_v2","ff++","kodf"])
@@ -350,7 +350,7 @@ def main():
     # =================== Setting Weighted & Bias ======================
     wandb.login(key=args.wandb_api_key)
     # Run ID: DG_{dataset}_{scale}_{arm}_{seed}_{yyyymmdd}; also used for the checkpoint file, wandb run and artifact
-    arm = {"ms": "full", "high": "high", "low": "low", "eff": "backbone", "raw": "rawlow"}[args.model_ver.split("_")[0]]
+    arm = {"ms": "full", "high": "high", "low": "low", "eff": "backbone", "raw": "rawlow", "simple": "simplefusion"}[args.model_ver.split("_")[0]]
     scale = args.model_ver.split("_")[-1]
     cfg.run_id = f"DG_{args.dataset.replace('++', 'pp')}_{scale}_{arm}_{args.seed}_{datetime.now():%Y%m%d}"
     cfg.wandb_artifact_name = cfg.run_id

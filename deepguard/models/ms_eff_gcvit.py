@@ -105,6 +105,7 @@ class MultiScaleEffGCViT(nn.Module):
             use_low: bool = True,
             use_high: bool = True,
             use_low_gcvit: bool = True,
+            use_high_gcvit: bool = True,
             l_dim: int = 24,
             h_dim: int = 256, 
             l_depths: List[int] = [2,2,4,2],
@@ -136,6 +137,9 @@ class MultiScaleEffGCViT(nn.Module):
                 and fed to the head directly (EfficientNet-only baseline).
             use_low_gcvit: If False (with use_low=True), the raw low-level feature map is
                 global-average-pooled instead of passing through the low-level GCViT.
+            use_high_gcvit: If False (with use_high=True), the raw high-level feature map is
+                global-average-pooled instead of passing through the high-level GCViT.
+                Together with use_low_gcvit=False this gives a GCViT-free simple fusion.
             l_dim: Initial feature dimension for the low-level GCViT branch.
             h_dim: Initial feature dimension for the high-level GCViT branch.
             l_depths: Number of blocks in each stage of the low-level GCViT branch.
@@ -160,6 +164,7 @@ class MultiScaleEffGCViT(nn.Module):
         self.use_low = use_low
         self.use_high = use_high
         self.use_low_gcvit = use_low_gcvit
+        self.use_high_gcvit = use_high_gcvit
 
         self.feat_extractor = FeatExtractor(
                             model_name = model_name,
@@ -194,7 +199,11 @@ class MultiScaleEffGCViT(nn.Module):
             fusion_dim += l_dim * (2 ** (len(l_depths) - 1))
 
         self.h_gcvit = None
-        if use_high:
+        self.h_pool = None
+        if use_high and not use_high_gcvit:
+            self.h_pool = nn.AdaptiveAvgPool2d(1)
+            fusion_dim += self.h_meta['in_chs']
+        elif use_high:
             self.h_gcvit = GCViT(
                                 in_chs = self.h_meta['in_chs'],
                                 input_resolution = self.h_meta['input_resolution'],
@@ -266,7 +275,10 @@ class MultiScaleEffGCViT(nn.Module):
                 outs.append(self.l_pool(l_feat).flatten(1)) # (B,C_l)
         if self.use_high:
             h_feat = feat[self.h_meta["feature_idx"]]
-            outs.append(self.h_gcvit(h_feat)) # (B,D_h)
+            if self.h_gcvit is not None:
+                outs.append(self.h_gcvit(h_feat)) # (B,D_h)
+            else:
+                outs.append(self.h_pool(h_feat).flatten(1)) # (B,C_h)
 
         if outs:
             fusion_out = torch.cat(outs, dim=-1) if len(outs) > 1 else outs[0]
