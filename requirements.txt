@@ -13,7 +13,7 @@ redis>=8.1.0
 
 # --- [Security & Auth] ---
 bcrypt==4.0.1  # pinned: passlib 1.7.4 breaks on bcrypt>=4.1 (72-byte length check regression)
-passlib[bcrypt]>=1.7.4
+passlib[bcrypt]>=1.9.6
 cryptography>=42.0.0
 
 # --- [Data Analysis & Math] ---
