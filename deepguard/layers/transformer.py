@@ -394,16 +394,58 @@ class GCViT(nn.Module):
             nn.init.constant_(m.weight, 1.0)
     
     
-    def forward(self, x):
+    def forward_tokens(self, x):
+        """
+            inp: (B,in_chs,H,W)
+            out: (B,h,w,C) token map after the final norm, before global average pooling
+        """
         x = self.patch_embed(x) #(B,in_chs,H,W) -> (B,H,W,D)
         x = self.pos_drop(x)
         
         for stage in self.stages:
             x = stage(x) # (B,H,W,D) -> (B,H//2,W//2,2D)
             
-        x = self.norm(x)
+        return self.norm(x)
+    
+    def forward(self, x):
+        x = self.forward_tokens(x)
         x = x.permute(0,3,1,2) # (B,h,w,C) -> (B,C,h,w)
         x = self.avgpool(x) # (B,C,1,1)
         x = x.reshape(x.shape[0],-1) #(B,C,1,1) -> (B,C)
         
         return x
+
+class CrossAttnFusion(nn.Module):
+    """
+        Single pre-norm cross-attention block (no dropout / drop_path).
+        q:  (B,Nq,q_dim) query branch tokens
+        kv: (B,Nkv,kv_dim) key/value branch tokens
+        out: (B,Nq,q_dim) updated query tokens
+    """
+    def __init__(self, q_dim: int, kv_dim: int, num_heads: int = 4, mlp_ratio: float = 4.0):
+        super().__init__()
+        self.norm_q = nn.LayerNorm(q_dim)
+        self.norm_kv = nn.LayerNorm(kv_dim)
+        self.attn = nn.MultiheadAttention(q_dim, num_heads, kdim=kv_dim, vdim=kv_dim, batch_first=True)
+        self.norm_mlp = nn.LayerNorm(q_dim)
+        self.mlp = nn.Sequential(
+            nn.Linear(q_dim, int(q_dim * mlp_ratio)),
+            nn.GELU(),
+            nn.Linear(int(q_dim * mlp_ratio), q_dim),
+        )
+        self.apply(self._init_weights)
+
+    def _init_weights(self, m):
+        if isinstance(m, nn.Linear):
+            trunc_normal_(m.weight, std=.02)
+            if m.bias is not None:
+                nn.init.constant_(m.bias, 0)
+        elif isinstance(m, nn.LayerNorm):
+            nn.init.constant_(m.bias, 0)
+            nn.init.constant_(m.weight, 1.0)
+
+    def forward(self, q, kv):
+        kv = self.norm_kv(kv)
+        q = q + self.attn(self.norm_q(q), kv, kv, need_weights=False)[0]
+        return q + self.mlp(self.norm_mlp(q))
+
