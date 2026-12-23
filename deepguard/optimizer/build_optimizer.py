@@ -113,7 +113,6 @@ def build_ms_eff_gcvit_optimizer(model, cfg):
     1. Feature Extractor (Backbone)
     2. Low-resolution GCViT blocks (L-GCViT)
     3. High-resolution GCViT blocks (H-GCViT)
-    The head group also holds the cross-attention fusion block (`fusion.*`) when present.
     """
     
     skip_keywords = model.no_weight_decay_keywords()
@@ -130,7 +129,7 @@ def build_ms_eff_gcvit_optimizer(model, cfg):
             l_gcvit_params.append((name, param))
         elif "h_gcvit" in name:
             h_gcvit_params.append((name, param))
-        elif "head" in name or "fusion" in name:
+        elif "head" in name:
             head_params.append((name, param))
             
     all_optim_groups = []
