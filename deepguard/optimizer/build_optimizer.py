@@ -129,7 +129,7 @@ def build_ms_eff_gcvit_optimizer(model, cfg):
             l_gcvit_params.append((name, param))
         elif "h_gcvit" in name:
             h_gcvit_params.append((name, param))
-        elif "head" in name:
+        elif "head" in name or "film" in name:
             head_params.append((name, param))
             
     all_optim_groups = []
