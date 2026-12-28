@@ -334,16 +334,100 @@ def run_official_split(ff_repo: Path, old_meta: Path, out: Path):
         print(f"wrote {path} ({len(frame)} rows)")
 
 
+# Merge the existing and the new face crops for training (K-3).
+OLD_FRAME_ROWS = 94550
+OLD_MISSING = 12  # videos without crops before the re-split (originals 096, 918)
+MAX_NEW_MISSING = 10
+
+
+def run_merge_crops(root: Path, exp: Path):
+    """root holds crops/ and landmarks/ of both lists; test rows are dropped."""
+    read = lambda path: pd.read_csv(path, dtype=str)
+    old = read(exp / "old_meta" / "FFPP_train_frame_metadata.csv")
+    new = read(exp / "crop_new" / "train_frame_metadata.csv")
+    moved = read(exp / "crop_new" / "train_metadata.csv")
+    manifest = read(exp / "split" / "split_manifest.csv")
+
+    frames = pd.concat([old, new[old.columns]], ignore_index=True)
+    frames["split"] = frames["vid"].map(manifest.set_index("vid")["split"])
+    if frames.isna().any().any():
+        raise ValueError("empty values or a vid that is not in the split manifest")
+    merged = frames[frames["split"] != "test"]
+
+    train_val = manifest[manifest["split"] != "test"]
+    missing = train_val[~train_val["vid"].isin(merged["vid"])]
+    is_new = missing["vid"].isin(moved["vid"])
+    old_missing, new_missing = missing[~is_new], missing[is_new]
+    files_missing = sum(
+        not (root / "crops" / vid / f"{idx}.png").is_file()
+        or not (root / "landmarks" / vid / f"{idx}.npy").is_file()
+        for vid, idx in zip(merged["vid"], merged["frame_idx"])
+    )
+    videos = merged.drop_duplicates("vid")["split"].value_counts()
+    old_missing_expected = old_missing["split"].eq("train") & old_missing[
+        "vid"
+    ].str.contains("096|918")
+
+    report = [
+        ("old_rows", OLD_FRAME_ROWS, len(old), len(old) == OLD_FRAME_ROWS),
+        ("vid_in_both_lists", 0, len(set(old["vid"]) & set(new["vid"]))),
+        ("duplicated_frames", 0, int(frames.duplicated(["vid", "frame_idx"]).sum())),
+        ("splits", "train,val", ",".join(sorted(merged["split"].unique()))),
+        ("old_missing_videos", OLD_MISSING, len(old_missing)),
+        ("old_missing_train_096_918", OLD_MISSING, int(old_missing_expected.sum())),
+        (
+            "new_missing_videos",
+            f"<={MAX_NEW_MISSING}",
+            len(new_missing),
+            len(new_missing) <= MAX_NEW_MISSING,
+        ),
+        ("rows_without_files", 0, files_missing),
+    ]
+    report = [r if len(r) == 4 else (*r, r[1] == r[2]) for r in report]
+    for split in ("train", "val"):
+        total = EXPECTED[f"{split}_total"]
+        expected = total - int((missing["split"] == split).sum())
+        actual = int(videos.get(split, 0))
+        report.append((f"{split}_videos", expected, actual, expected == actual))
+    report = pd.DataFrame(report, columns=["check", "expected", "actual", "ok"])
+    print(report.to_string(index=False))
+    print(f"merged rows: {len(merged)}")
+    if len(missing):
+        print(missing[["vid", "split"]].to_string(index=False))
+    if not report["ok"].all():
+        raise SystemExit("K-3 check failed; no file was written")
+
+    outputs = {
+        root / "train_frame_metadata.csv": merged,
+        exp / "ffpp_train" / "train_frame_metadata.csv": merged,
+        exp / "split" / "missing_crops.csv": missing,
+        exp / "split" / "k3_check.csv": report,
+    }
+    existing = [str(p) for p in outputs if p.exists()]
+    if existing:
+        raise SystemExit(f"refusing to overwrite: {existing}")
+    for path, frame in outputs.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        frame.to_csv(path, index=False, mode="x")
+        print(f"wrote {path} ({len(frame)} rows)")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Generating Train, Test MetaData")
     parser.add_argument("--root-dir", help="Root Directory with FF++")
     parser.add_argument("--ff-repo", type=Path, help="FaceForensics repo (official split)")
     parser.add_argument("--old-meta", type=Path, help="Folder with FFPP_*_metadata.csv")
     parser.add_argument("--out", type=Path, help="Output folder (exp)")
+    parser.add_argument("--merge-root", type=Path, help="Folder with all crops (K-3)")
     parser.add_argument("--print-info", default=True, type=bool, help="Display MetaData")
     
     args = parser.parse_args()
 
+    if args.merge_root:
+        if not args.out:
+            parser.error("--merge-root needs --out")
+        run_merge_crops(args.merge_root, args.out)
+        return
     if args.ff_repo:
         if not (args.old_meta and args.out):
             parser.error("--ff-repo needs --old-meta and --out")
