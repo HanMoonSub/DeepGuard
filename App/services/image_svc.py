@@ -1,4 +1,5 @@
 import os
+import re
 import time
 import cv2
 import numpy as np
@@ -38,8 +39,11 @@ async def upload_image(user_email: str | None, imagefile: UploadFile) -> str:
         base_upload_dir = os.path.realpath(UPLOAD_DIR)
 
         # Pick/sanitize the per-user subdirectory
-        raw_sub_dir = user_email if user_email else "anonymous"
-        sub_dir = os.path.basename(raw_sub_dir).strip() or "anonymous"
+        raw_sub_dir = str(user_email) if user_email else "anonymous"
+        # Neutralize path separators and keep only safe folder-name characters.
+        # This prevents user-controlled input from being interpreted as a path.
+        normalized_sub_dir = raw_sub_dir.replace("/", "_").replace("\\", "_").strip()
+        sub_dir = re.sub(r"[^A-Za-z0-9._@-]", "_", normalized_sub_dir) or "anonymous"
 
         user_dir_candidate = os.path.join(base_upload_dir, sub_dir)
         user_dir = os.path.realpath(user_dir_candidate)
