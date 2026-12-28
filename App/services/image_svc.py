@@ -35,19 +35,38 @@ async def upload_image(user_email: str | None, imagefile: UploadFile) -> str:
         HTTPException 500: When writing the file fails or an unexpected error occurs.
     """
     try:
-        # Pick the per-user subdirectory
-        sub_dir = user_email if user_email else "anonymous"
-        
-        user_dir = os.path.join(UPLOAD_DIR, sub_dir)
+        base_upload_dir = os.path.realpath(UPLOAD_DIR)
+
+        # Pick/sanitize the per-user subdirectory
+        raw_sub_dir = user_email if user_email else "anonymous"
+        sub_dir = os.path.basename(raw_sub_dir).strip() or "anonymous"
+
+        user_dir_candidate = os.path.join(base_upload_dir, sub_dir)
+        user_dir = os.path.realpath(user_dir_candidate)
+
+        if os.path.commonpath([base_upload_dir, user_dir]) != base_upload_dir:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="유효하지 않은 사용자 경로입니다."
+            )
 
         # Make sure the directory exists, creating it if needed
         os.makedirs(user_dir, exist_ok=True)
-    
+
         # Avoid file name collisions (name_timestamp.ext)
-        filename_only, ext = os.path.splitext(imagefile.filename)
-        
+        safe_original_name = os.path.basename(imagefile.filename or "upload.bin")
+        filename_only, ext = os.path.splitext(safe_original_name)
+        filename_only = filename_only.strip() or "upload"
         upload_filename = f"{filename_only}_{int(time.time())}{ext}"
-        upload_image_loc = os.path.join(user_dir, upload_filename)
+
+        upload_image_loc_candidate = os.path.join(user_dir, upload_filename)
+        upload_image_loc = os.path.realpath(upload_image_loc_candidate)
+
+        if os.path.commonpath([base_upload_dir, upload_image_loc]) != base_upload_dir:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="유효하지 않은 파일 경로입니다."
+            )
 
         # Save the image asynchronously (reading in chunks)
         try:
@@ -63,10 +82,10 @@ async def upload_image(user_email: str | None, imagefile: UploadFile) -> str:
 
         # 6. Return the path for the DB
         return upload_image_loc[1:].replace("\\", "/")
-    
+
     except HTTPException:
         raise
-    
+
     except Exception as e:
         print(f"[Unknown Error] {e}")
         raise HTTPException(
