@@ -8,9 +8,6 @@ model:
       l_block_idx: 1 # Low-level feature stage index
       h_block_idx: 6 # High-level feature stage index
       
-      # ===== Fusion: cross-attention (query = Low) =====
-      fusion: "cross_l"
-
       # ===== Transformer Dimensions =====
       l_dim: 24 # Dimension for low-block transformer
       h_dim: 256 # Dimension for high-block transformer
@@ -32,6 +29,8 @@ model:
       h_attn_drop: 0 # Attention Dropout (High)
       l_drop_path: 0.1 # Stochastic depth rate (Low)
       h_drop_path: 0.05 # Stochastic depth rate (High)
+      # ===== Fusion: residual FiLM (high vector modulated by low vector) =====
+      fusion: "film_h"
 
 train:
       epochs: 10

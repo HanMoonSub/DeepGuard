@@ -2,7 +2,7 @@ import torch
 import torch.nn as nn
 from typing import Type
 from deepguard.layers.featextractor import FeatExtractor
-from deepguard.layers.transformer import GCViT, CrossAttnFusion
+from deepguard.layers.transformer import GCViT
 from deepguard.layers.weight_init import trunc_normal_
 from typing import List, Union
 from timm.models import register_model, build_model_with_cfg
@@ -107,7 +107,6 @@ class MultiScaleEffGCViT(nn.Module):
             use_low_gcvit: bool = True,
             use_high_gcvit: bool = True,
             fusion: str = 'concat',
-            fusion_heads: int = 4,
             l_dim: int = 24,
             h_dim: int = 256, 
             l_depths: List[int] = [2,2,4,2],
@@ -142,11 +141,8 @@ class MultiScaleEffGCViT(nn.Module):
             use_high_gcvit: If False (with use_high=True), the raw high-level feature map is
                 global-average-pooled instead of passing through the high-level GCViT.
                 Together with use_low_gcvit=False this gives a GCViT-free simple fusion.
-            fusion: How the two GCViT branches are combined. 'concat' (default) global-average-pools
-                both and concatenates them. 'cross_h' / 'cross_l' run one cross-attention block on the
-                final GCViT token maps (query = High / Low branch, key/value = the other branch) and
-                only the pooled query tokens go to the head. Cross modes need both GCViT branches.
-            fusion_heads: Number of attention heads of the cross-attention block.
+            fusion: 'concat' feeds both branch vectors to the head. 'film_h' modulates the
+                high vector with the low vector (residual FiLM) and feeds only the result.
             l_dim: Initial feature dimension for the low-level GCViT branch.
             h_dim: Initial feature dimension for the high-level GCViT branch.
             l_depths: Number of blocks in each stage of the low-level GCViT branch.
@@ -172,11 +168,10 @@ class MultiScaleEffGCViT(nn.Module):
         self.use_high = use_high
         self.use_low_gcvit = use_low_gcvit
         self.use_high_gcvit = use_high_gcvit
-        if fusion not in ('concat', 'cross_h', 'cross_l'):
-            raise ValueError(f"Unknown fusion '{fusion}'. Choose 'concat', 'cross_h' or 'cross_l'.")
+        if fusion not in ('concat', 'film_h'):
+            raise ValueError(f"Unknown fusion: {fusion}")
         if fusion != 'concat' and not (use_low and use_high and use_low_gcvit and use_high_gcvit):
-            raise ValueError(f"fusion='{fusion}' needs both low- and high-level GCViT branches.")
-        self.fusion_mode = fusion
+            raise ValueError(f"fusion='{fusion}' needs both GCViT branches")
 
         self.feat_extractor = FeatExtractor(
                             model_name = model_name,
@@ -230,13 +225,15 @@ class MultiScaleEffGCViT(nn.Module):
                             )
             fusion_dim += h_dim * (2 ** (len(h_depths) - 1))
 
-        self.fusion = None
-        if fusion != 'concat':
+        self.film = None
+        if fusion == 'film_h':
             l_out = l_dim * (2 ** (len(l_depths) - 1))
             h_out = h_dim * (2 ** (len(h_depths) - 1))
-            q_dim, kv_dim = (h_out, l_out) if fusion == 'cross_h' else (l_out, h_out)
-            self.fusion = CrossAttnFusion(q_dim, kv_dim, fusion_heads)
-            fusion_dim = q_dim
+            self.film = nn.Linear(l_out, 2 * h_out) # low vector -> (gamma, beta)
+            # zero init: the residual modulation starts as identity
+            nn.init.zeros_(self.film.weight)
+            nn.init.zeros_(self.film.bias)
+            fusion_dim = h_out
 
         self.pool = None
         if not use_low and not use_high:
@@ -286,11 +283,11 @@ class MultiScaleEffGCViT(nn.Module):
 
         feat = self.feat_extractor(x) # (B,C,H,W)
 
-        if self.fusion is not None:
-            l_tok = self.l_gcvit.forward_tokens(feat[self.l_meta["feature_idx"]]).flatten(1, 2) # (B,N_l,D_l)
-            h_tok = self.h_gcvit.forward_tokens(feat[self.h_meta["feature_idx"]]).flatten(1, 2) # (B,N_h,D_h)
-            q, kv = (h_tok, l_tok) if self.fusion_mode == 'cross_h' else (l_tok, h_tok)
-            return self.head(self.fusion(q, kv).mean(1)) # (B,q_dim) -> (B,1)
+        if self.film is not None:
+            z_l = self.l_gcvit(feat[self.l_meta["feature_idx"]]) # (B,D_l)
+            z_h = self.h_gcvit(feat[self.h_meta["feature_idx"]]) # (B,D_h)
+            gamma, beta = self.film(z_l).chunk(2, dim=-1)
+            return self.head(z_h + gamma * z_h + beta) # (B,D_h) -> (B,1)
 
         outs = []
         if self.use_low:

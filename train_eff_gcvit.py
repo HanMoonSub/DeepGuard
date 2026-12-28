@@ -352,7 +352,7 @@ def main():
    
     parser.add_argument("--root-dir", required=True)
     parser.add_argument("--model-ver", default="ms_eff_gcvit_b0", choices=[
-        'ms_eff_gcvit_b0', 'high_eff_gcvit_b0', 'low_eff_gcvit_b0', 'eff_b0', 'raw_low_eff_gcvit_b0', 'simple_fusion_eff_gcvit_b0', 'param_match_high_eff_gcvit_b0', 'ms_eff_gcvit_v2_h_b0', 'ms_eff_gcvit_v2_l_b0',
+        'ms_eff_gcvit_b0', 'high_eff_gcvit_b0', 'low_eff_gcvit_b0', 'eff_b0', 'raw_low_eff_gcvit_b0', 'simple_fusion_eff_gcvit_b0', 'param_match_high_eff_gcvit_b0', 'ms_eff_gcvit_film_h_b0',
         'ms_eff_gcvit_b5', 'high_eff_gcvit_b5', 'low_eff_gcvit_b5', 'eff_b5',
     ])
     parser.add_argument("--dataset", default="celeb_df_v2", choices=["celeb_df_v2","ff++","kodf"])
