@@ -16,6 +16,33 @@ load_dotenv()
 UPLOAD_DIR = os.getenv("UPLOAD_DIR")
 
 
+def _sanitize_sub_dir(user_email: str | None) -> str:
+    if not user_email:
+        return "anonymous"
+    safe = os.path.basename(user_email.strip())
+    safe = safe.replace("/", "_").replace("\\", "_")
+    return safe or "anonymous"
+
+
+def _resolve_under_upload_dir(path_candidate: str) -> str:
+    if not UPLOAD_DIR:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="서버 업로드 경로 설정이 올바르지 않습니다."
+        )
+
+    upload_root = os.path.realpath(UPLOAD_DIR)
+    candidate_real = os.path.realpath(path_candidate)
+
+    if os.path.commonpath([upload_root, candidate_real]) != upload_root:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="허용되지 않은 파일 경로입니다."
+        )
+
+    return candidate_real
+
+
 async def upload_video(user_email: str | None, videofile: UploadFile) -> str:
     """Save an uploaded video on the server and return its path for the DB. Shared by members and guests.
 
@@ -31,9 +58,9 @@ async def upload_video(user_email: str | None, videofile: UploadFile) -> str:
     """
     try:
         # 1. Pick the per-user subdirectory
-        sub_dir = user_email if user_email else "anonymous"
+        sub_dir = _sanitize_sub_dir(user_email)
         
-        user_dir = os.path.join(UPLOAD_DIR, sub_dir)
+        user_dir = _resolve_under_upload_dir(os.path.join(UPLOAD_DIR, sub_dir))
 
         # 3. Make sure the directory exists, creating it if needed
         if not os.path.exists(user_dir):
@@ -50,7 +77,7 @@ async def upload_video(user_email: str | None, videofile: UploadFile) -> str:
         filename_only, ext = os.path.splitext(videofile.filename)
         
         upload_filename = f"{filename_only}_{int(time.time())}{ext}"
-        upload_video_loc = os.path.join(user_dir, upload_filename)
+        upload_video_loc = _resolve_under_upload_dir(os.path.join(user_dir, upload_filename))
 
         # 5. Save the video asynchronously (reading in chunks)
         try:
@@ -65,7 +92,9 @@ async def upload_video(user_email: str | None, videofile: UploadFile) -> str:
             )
 
         # 6. Return the path for the DB
-        return upload_video_loc[1:].replace("\\", "/")
+        upload_root = os.path.realpath(UPLOAD_DIR)
+        rel_path = os.path.relpath(upload_video_loc, upload_root)
+        return "/" + rel_path.replace("\\", "/")
     
     except HTTPException:
         raise
@@ -89,7 +118,8 @@ async def delete_video(video_loc: str) -> None:
         HTTPException 500: When an error occurs while deleting the file.
     """
     try:
-        file_path = "." + video_loc 
+        relative_video_loc = video_loc.lstrip("/\\")
+        file_path = _resolve_under_upload_dir(os.path.join(UPLOAD_DIR, relative_video_loc))
 
         if os.path.exists(file_path):
             os.remove(file_path)
