@@ -37,7 +37,7 @@ There is no PR CI workflow for lint/tests, so run these locally before opening a
 
 ```bash
 python -m train_eff_vit --root-dir DATA_ROOT --model-ver ms_eff_vit_b5 --dataset ff++ --seed 2025 --wandb-api-key <key>
-python -m train_eff_gcvit --root-dir DATA_ROOT --model-ver ms_eff_gcvit_b0 --dataset celeb_df_v2 --seed 2025 --wandb-api-key <key>
+WANDB_API_KEY=<key> python -m train_eff_gcvit --root-dir DATA_ROOT --model-ver ms_eff_gcvit_b0 --dataset celeb_df_v2 --seed 2025
 python -m inference.predict_video --root-dir DATA_ROOT --model-name ms_eff_gcvit_b0 --model-dataset kodf --num-frames 20 --agg-mode conf
 ```
 

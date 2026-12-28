@@ -3,6 +3,7 @@ from datetime import datetime
 import sys
 from pathlib import Path
 import re
+import time
 import wandb
 import argparse
 import numpy as np
@@ -36,6 +37,15 @@ from deepguard.utils import (
     build_metrics, 
     EarlyStopping
 )
+from deepguard.utils.record import (
+    code_sha256,
+    git_state,
+    optimizer_record,
+    software_versions,
+    start_console_log,
+    tensor_sha256,
+    write_manifest,
+)
 from deepguard.utils.runs import (
     FULL_EPOCHS,
     append_epoch,
@@ -57,6 +67,7 @@ s_ = Style.BRIGHT
 r_ = Style.RESET_ALL
 
 ROOT_DIR = Path(__file__).resolve().parent
+LOG_INTERVAL = 10  # seconds between progress bar updates, which all go to console.log
 
 class Trainer:
     """DeepFake Classification Model Training"""
@@ -201,6 +212,15 @@ class Trainer:
     def _lr_for(self, component):
         return next((g['lr'] for g in self.optimizer.param_groups if g.get('name') == component), None)
 
+    @staticmethod
+    def _print_time(name, start, batch_ends):
+        # The first batch (starting the workers, warming up the GPU) and the closing of the
+        # workers are kept apart, so the rest can be scaled to the full data
+        first, last = batch_ends[0] - start, batch_ends[-1]
+        rest = f"{(last - batch_ends[0]) / (len(batch_ends) - 1):.4f}" if len(batch_ends) > 1 else "-"
+        print(f"{name}_time: {len(batch_ends)} batches, first {first:.3f} s, then {rest} s/batch, "
+              f"closing {time.perf_counter() - last:.3f} s")
+
     def train_one_epoch(self, loader):
         self.model.train()
         
@@ -208,8 +228,11 @@ class Trainer:
         self.train_epoch_loss.reset()
         self.train_metrics.reset()
         
-        pbar = tqdm(enumerate(loader), total=len(loader), desc=f"Training for {self.cfg.dataset}")
+        pbar = tqdm(enumerate(loader), total=len(loader), desc=f"Training for {self.cfg.dataset}", mininterval=LOG_INTERVAL)
+        start, batch_ends = time.perf_counter(), []
         for step, (imgs, labels) in pbar:
+            if self.epoch == 1 and step == 0:
+                print(f"first_batch_sha256: {tensor_sha256(imgs)} {tuple(imgs.shape)}")
             imgs = imgs.to(self.cfg.device) # (B,C,H,W)
             labels = labels.to(self.cfg.device).float() # (B,)
         
@@ -265,8 +288,10 @@ class Trainer:
                 **{k: f'{v:.1e}' for k, v in lr_by_component.items() if v is not None},
                 'gpu_mem': f'{mem:.1f} GB',
             }
-            pbar.set_postfix(postfix)
+            pbar.set_postfix(postfix, refresh=False)
+            batch_ends.append(time.perf_counter())
             
+        self._print_time("train", start, batch_ends)
         torch.cuda.empty_cache()
         return avg_loss, avg_metrics
     
@@ -278,9 +303,10 @@ class Trainer:
         self.valid_epoch_loss.reset()
         self.valid_metrics.reset()
         
-        pbar = tqdm(enumerate(loader), total=len(loader), desc=f"Validation for {self.cfg.dataset}")
+        pbar = tqdm(enumerate(loader), total=len(loader), desc=f"Validation for {self.cfg.dataset}", mininterval=LOG_INTERVAL)
         
-        for steps, (imgs, labels) in pbar:
+        start, batch_ends = time.perf_counter(), []
+        for step, (imgs, labels) in pbar:
             imgs = imgs.to(self.cfg.device)
             labels = labels.to(self.cfg.device).float()
             
@@ -307,9 +333,12 @@ class Trainer:
                 valid_precision = f'{avg_metrics["valid_precision"]:.4f}',
                 valid_recall = f'{avg_metrics["valid_recall"]:.4f}',
                 valid_f1 = f'{avg_metrics["valid_f1"]:.4f}',
-                gpu_mem = f'{mem:.1f} GB'
+                gpu_mem = f'{mem:.1f} GB',
+                refresh = False,
             )
+            batch_ends.append(time.perf_counter())
             
+        self._print_time("valid", start, batch_ends)
         torch.cuda.empty_cache()
         return avg_loss, avg_metrics 
             
@@ -385,6 +414,9 @@ def main():
     if run_dir.exists():
         raise SystemExit(f"{run_dir} already exists; nothing was changed")
     cfg.run_dir = str(run_dir)
+    code = {**git_state(ROOT_DIR), "code_sha256": code_sha256(ROOT_DIR)}
+    if args.dataset == "ff++" and code["commit"] is None:
+        raise SystemExit(f"{ROOT_DIR} has no readable git commit, which the run record needs")
     
     # ==================== Build MetaData ==================================
     meta_path = os.path.join(args.root_dir, "train_frame_metadata.csv")
@@ -398,15 +430,22 @@ def main():
     meta_df[args.img_col] = meta_df.apply(lambda x: os.path.join(args.root_dir, f"{args.crop_dir}/{x['vid']}/{x['frame_idx']}.png"), axis=1)
     meta_df[args.landmark_col] = meta_df.apply(lambda x: os.path.join(args.root_dir, f"{args.landmark_dir}/{x['vid']}/{x['frame_idx']}.npy"), axis=1)
     
+    # =================== Run Folder ==================================
+    wandb.login()  # reads WANDB_API_KEY
+    run_dir.mkdir(parents=True)
+    start_console_log(run_dir)
+    print(f"run: {cfg.run_id} | {code}")
+
     # ==================== Build Dataset ==================================
     if args.dataset == "ff++":
         # Official pair split: fixed for every run, never re-split by seed
         train_df, valid_df = fixed_split(meta_df, args.seed, args.label_col)
-        print(f"val_sha256: {frames_sha256(valid_df)}")
     else:
         train_df, valid_df = split_data(meta_df=meta_df, seed=args.seed, label_col=args.label_col, 
                                         ori_vid=args.ori_vid_col, dataset=args.dataset, 
                                         group_col=args.group_col, debug=args.debug)
+    val_sha256 = frames_sha256(valid_df)
+    print(f"val_sha256: {val_sha256}")
     
     # ==================== Build Model ===============================
     model = MultiScaleEffGCViT(**cfg.model)
@@ -414,9 +453,6 @@ def main():
     seed_everything(args.seed)
     
     # =================== Setting Weighted & Bias ======================
-    wandb.login()  # reads WANDB_API_KEY
-    run_dir.mkdir(parents=True)
-
     run = wandb.init(
         project = f"{args.model_ver}_{args.dataset}",
         name= cfg.wandb_artifact_name,
@@ -425,6 +461,24 @@ def main():
     
     # =================== Training ============================
     trainer = Trainer(model, cfg)
+    record = {
+        "run_name": cfg.run_id,
+        "started_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        **code,
+        "val_sha256": val_sha256,
+        "originals": sorted(args.originals) if args.originals else None,
+        "frames": {
+            name: {"rows": len(df), "videos": df["vid"].nunique(),
+                   "splits": sorted(df["split"].unique()) if "split" in df else None}
+            for name, df in (("train", train_df), ("val", valid_df))
+        },
+        **optimizer_record(trainer.model, trainer.optimizer),
+        "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None,
+        "versions": software_versions(),
+        "config": OmegaConf.to_container(cfg, resolve=True),
+    }
+    write_manifest(run_dir, record)
+    print(f"optimizer parameters: {record['optimizer_parameters']:,} = trainable parameters")
     trainer.fit(train_df, valid_df)
     
     run.finish()
