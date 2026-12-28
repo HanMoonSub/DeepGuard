@@ -15,4 +15,5 @@ from .fixed_order import (
     fixed_split,
     frames_sha256,
     read_split_frames,
+    select_originals,
 )

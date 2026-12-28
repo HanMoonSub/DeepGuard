@@ -22,6 +22,7 @@ from deepguard.data import (
     fixed_split,
     frames_sha256,
     read_split_frames,
+    select_originals,
     split_data, 
 )
 from deepguard.data import (
@@ -34,6 +35,12 @@ from deepguard.utils import (
     AverageMeter, 
     build_metrics, 
     EarlyStopping
+)
+from deepguard.utils.runs import (
+    FULL_EPOCHS,
+    append_epoch,
+    run_name,
+    stop_if_not_finite,
 )
 from deepguard.optimizer import (
     build_ms_eff_gcvit_optimizer, 
@@ -91,7 +98,10 @@ class Trainer:
     def _save_checkpoint(self, ckpt_path, loss, epoch, metrics):
         
         # Save locally only (overwrites the previous best); the wandb artifact is logged once after training
-        torch.save(self.model.state_dict(), ckpt_path)
+        # A crash while writing must not damage the previous best file
+        tmp_path = f"{ckpt_path}.tmp"
+        torch.save(self.model.state_dict(), tmp_path)
+        os.replace(tmp_path, ckpt_path)
         self.best_meta = {"epoch": epoch, "loss": loss, **metrics}
 
     def _log_best_artifact(self, ckpt_path):
@@ -128,6 +138,7 @@ class Trainer:
         
         print(f"{c_}{s_}\n🚀 Starting Training for {self.cfg.train.epochs}...{r_}")
         for epoch in range(1, self.cfg.train.epochs + 1):
+            self.epoch = epoch
             print(f"{c_}{s_}\n{'#' * 25}\n🌙 Epoch [{epoch}/{self.cfg.train.epochs}]\n{'#' * 25}{r_}")
 
             # ====== Handling Class Imbalance =======
@@ -166,13 +177,17 @@ class Trainer:
                        **valid_metrics,})
             
             # ====== Checkpoint ======
-            ckpt_path = f"{self.cfg.run_id}.bin"
+            ckpt_path = os.path.join(self.cfg.run_dir, f"{self.cfg.run_id}.bin")
             if valid_loss < self.best_loss:
                 print(f"🎊{s_} Best Score Updated! ({self.best_loss:.5f} -> {valid_loss:.5f}){r_}")
                 self.best_loss = valid_loss
                 self._save_checkpoint(ckpt_path, valid_loss, epoch, valid_metrics)
             
             print(f"{c_}{s_}📉 Train Loss: {train_loss:.4f} | Valid Loss: {valid_loss:.4f}{r_}")
+
+            # Written after the checkpoint: a full epochs.csv means a finished run
+            append_epoch(self.cfg.run_dir, epoch=epoch, train_loss=train_loss, valid_loss=valid_loss,
+                         valid_auc=float(valid_metrics["valid_auc"]), order_sha256=order_sha256)
 
             # ====== Early Stopping ======
             if self.early_stopping(valid_loss):
@@ -225,6 +240,7 @@ class Trainer:
             self.train_metrics.update(preds_sig, labels.int())
 
             avg_loss = self.train_epoch_loss.avg
+            stop_if_not_finite(self.cfg.run_dir, self.epoch, "train_loss", avg_loss)
             avg_metrics = self.train_metrics.compute()
         
             # ====== Learning Rate ======
@@ -277,6 +293,7 @@ class Trainer:
             self.valid_metrics.update(preds_sig, labels.int())
             
             avg_loss = self.valid_epoch_loss.avg
+            stop_if_not_finite(self.cfg.run_dir, self.epoch, "valid_loss", avg_loss)
             avg_metrics = self.valid_metrics.compute()  
                         
             # ====== Calculate GPU Memory Usage =======
@@ -313,7 +330,14 @@ def main():
     
     parser.add_argument("--seed", default=2025, type=int)
     parser.add_argument("--debug", action="store_true")
-    parser.add_argument("--wandb-api-key", required=True)
+    
+    # FF++ re-training plan: only the structure, seed and GCViT learning rates change
+    parser.add_argument("--l-block-lr", type=float)
+    parser.add_argument("--h-block-lr", type=float)
+    # 2-epoch check only
+    parser.add_argument("--epochs", default=FULL_EPOCHS, type=int)
+    parser.add_argument("--originals", nargs="+", help="Use only the pairs made of these original numbers")
+    parser.add_argument("--runs-dir", default="exp/runs", type=Path)
     
     # Metadata
     parser.add_argument("--label-col", default='label', type=str)
@@ -329,6 +353,13 @@ def main():
     args = parser.parse_args()
     if args.debug and args.dataset == "ff++":
         parser.error("--debug re-splits the data, which ff++ does not allow")
+    if not os.environ.get("WANDB_API_KEY"):
+        parser.error("set the WANDB_API_KEY environment variable")
+    is_check = args.epochs != FULL_EPOCHS or args.originals
+    if args.dataset != "ff++" and (is_check or args.l_block_lr or args.h_block_lr):
+        parser.error("--epochs, --originals and the block learning rates are for ff++ only")
+    if is_check and not args.runs_dir.name.startswith(("smoke_", "test_")):
+        parser.error("check runs must be saved in a smoke_ or test_ folder")
     seed_everything(args.seed)
     config_path = ROOT_DIR / "deepguard" / "config" / args.model_ver / f"{args.dataset}.yaml"
 
@@ -336,11 +367,31 @@ def main():
     cfg.device = "cuda:0" if torch.cuda.is_available() else 'cpu'
     cfg.label_col = args.label_col
     cfg.seed = args.seed
+
+    if args.dataset == "ff++":
+        cfg.run_id = run_name(args.model_ver, args.l_block_lr, args.h_block_lr, args.seed)
+        cfg.train.l_block_lr = args.l_block_lr
+        cfg.train.h_block_lr = args.h_block_lr
+        # Set before the Trainer is built: the scheduler length comes from epochs
+        cfg.train.epochs = args.epochs
+        cfg.train.patience = FULL_EPOCHS
+    else:
+        # DG_{dataset}_{scale}_{arm}_{seed}_{yyyymmdd}
+        arm = {"ms": "full", "high": "high", "low": "low", "eff": "backbone"}[args.model_ver.split("_")[0]]
+        scale = args.model_ver.split("_")[-1]
+        cfg.run_id = f"DG_{args.dataset}_{scale}_{arm}_{args.seed}_{datetime.now():%Y%m%d}"
+    cfg.wandb_artifact_name = cfg.run_id
+    run_dir = args.runs_dir / cfg.run_id
+    if run_dir.exists():
+        raise SystemExit(f"{run_dir} already exists; nothing was changed")
+    cfg.run_dir = str(run_dir)
     
     # ==================== Build MetaData ==================================
     meta_path = os.path.join(args.root_dir, "train_frame_metadata.csv")
     if args.dataset == "ff++":
         meta_df = read_split_frames(meta_path)
+        if args.originals:
+            meta_df = select_originals(meta_df, args.originals)
     else:
         meta_df = pd.read_csv(meta_path, dtype={args.ori_vid_col: str})
     meta_df[args.label_col] = meta_df[args.label_col].map({"REAL": 0, "FAKE": 1})
@@ -363,13 +414,9 @@ def main():
     seed_everything(args.seed)
     
     # =================== Setting Weighted & Bias ======================
-    wandb.login(key=args.wandb_api_key)
-    # Run ID: DG_{dataset}_{scale}_{arm}_{seed}_{yyyymmdd}; also used for the checkpoint file, wandb run and artifact
-    arm = {"ms_eff_gcvit_v2_h_b0": "v2h", "ms_eff_gcvit_v2_l_b0": "v2l"}.get(args.model_ver) or {"ms": "full", "high": "high", "low": "low", "eff": "backbone", "raw": "rawlow", "simple": "simplefusion", "param": "parammatch"}[args.model_ver.split("_")[0]]
-    scale = args.model_ver.split("_")[-1]
-    cfg.run_id = f"DG_{args.dataset.replace('++', 'pp')}_{scale}_{arm}_{args.seed}_{datetime.now():%Y%m%d}"
-    cfg.wandb_artifact_name = cfg.run_id
-        
+    wandb.login()  # reads WANDB_API_KEY
+    run_dir.mkdir(parents=True)
+
     run = wandb.init(
         project = f"{args.model_ver}_{args.dataset}",
         name= cfg.wandb_artifact_name,

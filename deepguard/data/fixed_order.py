@@ -84,3 +84,24 @@ def build_epoch_loader(dataset: Dataset, seed: int, epoch: int, batch_size: int)
         drop_last=False,
     )
     return loader, frames_sha256(dataset.meta_df.iloc[order])
+
+
+def select_originals(meta_df: pd.DataFrame, originals) -> pd.DataFrame:
+    """Keeps only the videos made from the given original pairs (2-epoch check).
+
+    A pair has 2 originals and 10 fakes, so 6 videos are expected per original.
+    """
+    originals = set(originals)
+    # "011" is an original; "0_011_805" is {type}_{target}_{source}
+    keep = [
+        originals.issuperset(vid.split("_")[1:] if "_" in vid else [vid])
+        for vid in meta_df["vid"]
+    ]
+    selected = meta_df[keep]
+    n_videos = selected["vid"].nunique()
+    if n_videos != 6 * len(originals) or set(selected["split"]) != {"train", "val"}:
+        raise ValueError(
+            f"{sorted(originals)}: need complete train and val pairs with crops, "
+            f"got {n_videos} videos in {sorted(set(selected['split']))}"
+        )
+    return selected
