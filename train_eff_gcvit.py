@@ -16,8 +16,13 @@ import torch.nn as nn
 from torch.utils.data import Dataset, DataLoader
 
 from deepguard.data import (
+    NUM_WORKERS,
+    build_epoch_loader,
+    class_imbalance_handle,
+    fixed_split,
+    frames_sha256,
+    read_split_frames,
     split_data, 
-    class_imbalance_handle
 )
 from deepguard.data import (
     CutMixDeepFakeDataset, 
@@ -116,7 +121,7 @@ class Trainer:
                         valid_ds,
                         shuffle = False,
                         batch_size = self.cfg.train.valid_bs,
-                        num_workers = os.cpu_count() - 1,
+                        num_workers = NUM_WORKERS,
                         pin_memory = True,
                         drop_last = False,
         )
@@ -139,14 +144,10 @@ class Trainer:
                         mixup_prob = self.cfg.train.mixup_prob,
                         mixup_alpha = self.cfg.train.mixup_alpha,
             )
-            train_loader = DataLoader(
-                        train_ds,
-                        shuffle = True, 
-                        batch_size = self.cfg.train.train_bs,
-                        num_workers = os.cpu_count() - 1,
-                        pin_memory = True,
-                        drop_last = False,
+            train_loader, order_sha256 = build_epoch_loader(
+                        train_ds, self.cfg.seed, epoch, self.cfg.train.train_bs
             )
+            print(f"order_sha256: {order_sha256}")
             
             # ====== Training / Validation ======
             train_loss, train_metrics = self.train_one_epoch(train_loader)
@@ -326,26 +327,40 @@ def main():
     parser.add_argument("--result-info", default=True, type=bool)
     
     args = parser.parse_args()
+    if args.debug and args.dataset == "ff++":
+        parser.error("--debug re-splits the data, which ff++ does not allow")
     seed_everything(args.seed)
     config_path = ROOT_DIR / "deepguard" / "config" / args.model_ver / f"{args.dataset}.yaml"
 
     cfg = OmegaConf.load(config_path)
     cfg.device = "cuda:0" if torch.cuda.is_available() else 'cpu'
     cfg.label_col = args.label_col
+    cfg.seed = args.seed
     
     # ==================== Build MetaData ==================================
-    meta_df = pd.read_csv(os.path.join(args.root_dir, "train_frame_metadata.csv"), dtype={args.ori_vid_col: str})    
+    meta_path = os.path.join(args.root_dir, "train_frame_metadata.csv")
+    if args.dataset == "ff++":
+        meta_df = read_split_frames(meta_path)
+    else:
+        meta_df = pd.read_csv(meta_path, dtype={args.ori_vid_col: str})
     meta_df[args.label_col] = meta_df[args.label_col].map({"REAL": 0, "FAKE": 1})
     meta_df[args.img_col] = meta_df.apply(lambda x: os.path.join(args.root_dir, f"{args.crop_dir}/{x['vid']}/{x['frame_idx']}.png"), axis=1)
     meta_df[args.landmark_col] = meta_df.apply(lambda x: os.path.join(args.root_dir, f"{args.landmark_dir}/{x['vid']}/{x['frame_idx']}.npy"), axis=1)
     
     # ==================== Build Dataset ==================================
-    train_df, valid_df = split_data(meta_df=meta_df, seed=args.seed, label_col=args.label_col, 
-                                    ori_vid=args.ori_vid_col, dataset=args.dataset, 
-                                    group_col=args.group_col, debug=args.debug)
+    if args.dataset == "ff++":
+        # Official pair split: fixed for every run, never re-split by seed
+        train_df, valid_df = fixed_split(meta_df, args.seed, args.label_col)
+        print(f"val_sha256: {frames_sha256(valid_df)}")
+    else:
+        train_df, valid_df = split_data(meta_df=meta_df, seed=args.seed, label_col=args.label_col, 
+                                        ori_vid=args.ori_vid_col, dataset=args.dataset, 
+                                        group_col=args.group_col, debug=args.debug)
     
     # ==================== Build Model ===============================
     model = MultiScaleEffGCViT(**cfg.model)
+    # Initialization uses a different amount of random numbers in each architecture
+    seed_everything(args.seed)
     
     # =================== Setting Weighted & Bias ======================
     wandb.login(key=args.wandb_api_key)
