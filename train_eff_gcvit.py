@@ -1,4 +1,5 @@
 import os
+from datetime import datetime
 import sys
 from pathlib import Path
 import re
@@ -84,12 +85,15 @@ class Trainer:
     
     def _save_checkpoint(self, ckpt_path, loss, epoch, metrics):
         
+        # Save locally only (overwrites the previous best); the wandb artifact is logged once after training
         torch.save(self.model.state_dict(), ckpt_path)
-                
+        self.best_meta = {"epoch": epoch, "loss": loss, **metrics}
+
+    def _log_best_artifact(self, ckpt_path):
         artifact = wandb.Artifact(
             name = self.cfg.wandb_artifact_name, 
             type = 'model',
-            metadata = {"epoch": epoch, "loss": loss, **metrics}
+            metadata = self.best_meta
             )
         artifact.add_file(ckpt_path)
         wandb.log_artifact(artifact, aliases=['best'])
@@ -161,7 +165,7 @@ class Trainer:
                        **valid_metrics,})
             
             # ====== Checkpoint ======
-            ckpt_path = "best-checkpoint.bin"
+            ckpt_path = f"{self.cfg.run_id}.bin"
             if valid_loss < self.best_loss:
                 print(f"🎊{s_} Best Score Updated! ({self.best_loss:.5f} -> {valid_loss:.5f}){r_}")
                 self.best_loss = valid_loss
@@ -174,6 +178,7 @@ class Trainer:
                 print(f"{c_}{s_}🛑 Early stopping triggered! Training stopped.{r_}")
                 break
 
+        self._log_best_artifact(ckpt_path)
         self.model.load_state_dict(torch.load(ckpt_path, map_location=self.cfg.device))
         return self.model
 
@@ -300,7 +305,7 @@ def main():
    
     parser.add_argument("--root-dir", required=True)
     parser.add_argument("--model-ver", default="ms_eff_gcvit_b0", choices=[
-        'ms_eff_gcvit_b0', 'high_eff_gcvit_b0', 'low_eff_gcvit_b0', 'eff_b0',
+        'ms_eff_gcvit_b0', 'high_eff_gcvit_b0', 'low_eff_gcvit_b0', 'eff_b0', 'raw_low_eff_gcvit_b0', 'simple_fusion_eff_gcvit_b0', 'param_match_high_eff_gcvit_b0', 'ms_eff_gcvit_film_h_b0',
         'ms_eff_gcvit_b5', 'high_eff_gcvit_b5', 'low_eff_gcvit_b5', 'eff_b5',
     ])
     parser.add_argument("--dataset", default="celeb_df_v2", choices=["celeb_df_v2","ff++","kodf"])
@@ -344,7 +349,11 @@ def main():
     
     # =================== Setting Weighted & Bias ======================
     wandb.login(key=args.wandb_api_key)
-    cfg.wandb_artifact_name = f"{args.model_ver}_L{cfg.model.l_block_idx}_H{cfg.model.h_block_idx}"
+    # Run ID: DG_{dataset}_{scale}_{arm}_{seed}_{yyyymmdd}; also used for the checkpoint file, wandb run and artifact
+    arm = "filmh" if args.model_ver == "ms_eff_gcvit_film_h_b0" else {"ms": "full", "high": "high", "low": "low", "eff": "backbone", "raw": "rawlow", "simple": "simplefusion", "param": "parammatch"}[args.model_ver.split("_")[0]]
+    scale = args.model_ver.split("_")[-1]
+    cfg.run_id = f"DG_{args.dataset.replace('++', 'pp')}_{scale}_{arm}_{args.seed}_{datetime.now():%Y%m%d}"
+    cfg.wandb_artifact_name = cfg.run_id
         
     run = wandb.init(
         project = f"{args.model_ver}_{args.dataset}",

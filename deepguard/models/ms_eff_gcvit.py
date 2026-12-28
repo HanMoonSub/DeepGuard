@@ -104,6 +104,9 @@ class MultiScaleEffGCViT(nn.Module):
             h_block_idx: int = 6,
             use_low: bool = True,
             use_high: bool = True,
+            use_low_gcvit: bool = True,
+            use_high_gcvit: bool = True,
+            fusion: str = 'concat',
             l_dim: int = 24,
             h_dim: int = 256, 
             l_depths: List[int] = [2,2,4,2],
@@ -133,6 +136,13 @@ class MultiScaleEffGCViT(nn.Module):
             use_high: Whether to build and run the high-level GCViT branch.
                 When both are False, the high-level backbone feature map is global-average-pooled
                 and fed to the head directly (EfficientNet-only baseline).
+            use_low_gcvit: If False (with use_low=True), the raw low-level feature map is
+                global-average-pooled instead of passing through the low-level GCViT.
+            use_high_gcvit: If False (with use_high=True), the raw high-level feature map is
+                global-average-pooled instead of passing through the high-level GCViT.
+                Together with use_low_gcvit=False this gives a GCViT-free simple fusion.
+            fusion: 'concat' feeds both branch vectors to the head. 'film_h' modulates the
+                high vector with the low vector (residual FiLM) and feeds only the result.
             l_dim: Initial feature dimension for the low-level GCViT branch.
             h_dim: Initial feature dimension for the high-level GCViT branch.
             l_depths: Number of blocks in each stage of the low-level GCViT branch.
@@ -156,6 +166,12 @@ class MultiScaleEffGCViT(nn.Module):
         super().__init__()
         self.use_low = use_low
         self.use_high = use_high
+        self.use_low_gcvit = use_low_gcvit
+        self.use_high_gcvit = use_high_gcvit
+        if fusion not in ('concat', 'film_h'):
+            raise ValueError(f"Unknown fusion: {fusion}")
+        if fusion != 'concat' and not (use_low and use_high and use_low_gcvit and use_high_gcvit):
+            raise ValueError(f"fusion='{fusion}' needs both GCViT branches")
 
         self.feat_extractor = FeatExtractor(
                             model_name = model_name,
@@ -170,7 +186,11 @@ class MultiScaleEffGCViT(nn.Module):
         fusion_dim = 0
 
         self.l_gcvit = None
-        if use_low:
+        self.l_pool = None
+        if use_low and not use_low_gcvit:
+            self.l_pool = nn.AdaptiveAvgPool2d(1)
+            fusion_dim += self.l_meta['in_chs']
+        elif use_low:
             self.l_gcvit = GCViT(
                                 in_chs = self.l_meta['in_chs'],
                                 input_resolution = self.l_meta['input_resolution'],
@@ -186,7 +206,11 @@ class MultiScaleEffGCViT(nn.Module):
             fusion_dim += l_dim * (2 ** (len(l_depths) - 1))
 
         self.h_gcvit = None
-        if use_high:
+        self.h_pool = None
+        if use_high and not use_high_gcvit:
+            self.h_pool = nn.AdaptiveAvgPool2d(1)
+            fusion_dim += self.h_meta['in_chs']
+        elif use_high:
             self.h_gcvit = GCViT(
                                 in_chs = self.h_meta['in_chs'],
                                 input_resolution = self.h_meta['input_resolution'],
@@ -200,6 +224,16 @@ class MultiScaleEffGCViT(nn.Module):
                                 drop_path = h_drop_path,
                             )
             fusion_dim += h_dim * (2 ** (len(h_depths) - 1))
+
+        self.film = None
+        if fusion == 'film_h':
+            l_out = l_dim * (2 ** (len(l_depths) - 1))
+            h_out = h_dim * (2 ** (len(h_depths) - 1))
+            self.film = nn.Linear(l_out, 2 * h_out) # low vector -> (gamma, beta)
+            # zero init: the residual modulation starts as identity
+            nn.init.zeros_(self.film.weight)
+            nn.init.zeros_(self.film.bias)
+            fusion_dim = h_out
 
         self.pool = None
         if not use_low and not use_high:
@@ -249,13 +283,25 @@ class MultiScaleEffGCViT(nn.Module):
 
         feat = self.feat_extractor(x) # (B,C,H,W)
 
+        if self.film is not None:
+            z_l = self.l_gcvit(feat[self.l_meta["feature_idx"]]) # (B,D_l)
+            z_h = self.h_gcvit(feat[self.h_meta["feature_idx"]]) # (B,D_h)
+            gamma, beta = self.film(z_l).chunk(2, dim=-1)
+            return self.head(z_h + gamma * z_h + beta) # (B,D_h) -> (B,1)
+
         outs = []
         if self.use_low:
             l_feat = feat[self.l_meta["feature_idx"]]
-            outs.append(self.l_gcvit(l_feat)) # (B,D_l)
+            if self.l_gcvit is not None:
+                outs.append(self.l_gcvit(l_feat)) # (B,D_l)
+            else:
+                outs.append(self.l_pool(l_feat).flatten(1)) # (B,C_l)
         if self.use_high:
             h_feat = feat[self.h_meta["feature_idx"]]
-            outs.append(self.h_gcvit(h_feat)) # (B,D_h)
+            if self.h_gcvit is not None:
+                outs.append(self.h_gcvit(h_feat)) # (B,D_h)
+            else:
+                outs.append(self.h_pool(h_feat).flatten(1)) # (B,C_h)
 
         if outs:
             fusion_out = torch.cat(outs, dim=-1) if len(outs) > 1 else outs[0]
