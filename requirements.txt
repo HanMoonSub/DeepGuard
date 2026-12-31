@@ -4,7 +4,7 @@ uvicorn>=0.54.0
 python-multipart>=0.0.32
 pydantic[email]>=2.13.5
 aiofiles>=25.1.0
-python-dotenv>=1.2.3
+python-dotenv>=1.2.5
 
 # --- [Database & ORM] ---
 sqlalchemy>=2.0.59
